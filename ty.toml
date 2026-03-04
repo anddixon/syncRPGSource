@@ -1,0 +1,49 @@
+# ty.toml
+# Portable "sane defaults" for solo dev projects:
+# - Respect .gitignore by default
+# - Exclude common junk/venvs/build output explicitly
+# - Keep diagnostics as warnings unless you choose otherwise
+
+[src]
+# include = ["src", "tests"]
+
+exclude = [
+  ".bzr",
+  ".direnv",
+  ".eggs",
+  ".git",
+  ".git-rewrite",
+  ".hg",
+  ".ipynb_checkpoints",
+  ".mypy_cache",
+  ".nox",
+  ".pants.d",
+  ".pyenv",
+  ".pytest_cache",
+  ".pytype",
+  ".ruff_cache",
+  ".svn",
+  ".tox",
+  ".venv",
+  ".vscode",
+  "__pypackages__",
+  "_build",
+  "buck-out",
+  "build",
+  "dist",
+  "node_modules",
+  "site-packages",
+  "venv",
+]
+
+[environment]
+python-version = "3.14"
+# Keep this aligned with whatever you target in Ruff / your runtime.
+# python-version = "3.14"
+
+
+[terminal]
+error-on-warning = false
+
+[rules]
+all = "warn"
