@@ -161,6 +161,11 @@ Desktop.ini
 *.clle
 *.ddl
 *.dds
+*.lf
+*.dspf
+*.sqltbl
+.sqlidx
+*.sqlview
 *.rpgle
 *.sqlrpgle
 *.txt

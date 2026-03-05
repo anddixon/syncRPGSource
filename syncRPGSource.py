@@ -21,6 +21,7 @@ import getpass
 import argparse
 import configparser
 from pathlib import Path
+from typing import Callable
 
 # Optional: use ftplib (stdlib)
 try:
@@ -60,6 +61,42 @@ def extension_for_source_file(source_file_name: str) -> str:
       return ext
 
   return DEFAULT_EXTENSION
+
+
+# Registry: descriptor (e.g. '.dds') -> (member_name: str) -> extension str.
+# When a source file's descriptor is in this registry, extension is chosen from member name.
+MEMBER_EXTENSION_HANDLERS: dict[str, Callable[[str], str]] = {}
+
+
+def _extension_for_dds_member(member_name: str) -> str:
+  """Return extension for a DDS member based on last two characters (case-insensitive)."""
+  if not member_name:
+    return '.dds'
+  name = member_name.upper()
+  if len(name) >= 2:
+    last_two = name[-2:]
+    if last_two == '_T':
+      return '.sqltbl'
+    if last_two == '_X':
+      return '.sqlidx'
+    if last_two == 'FM':
+      return '.dspf'
+    if last_two[0] == 'V' and last_two[1].isalnum():
+      return '.sqlview'
+    if last_two[0] == 'L' and last_two[1].isalnum():
+      return '.lf'
+  return '.dds'
+
+
+MEMBER_EXTENSION_HANDLERS['.dds'] = _extension_for_dds_member
+
+
+def extension_for_member(descriptor: str, member_name: str) -> str:
+  """Return file extension for a member. If descriptor has member-name rules, use them; else use descriptor."""
+  handler = MEMBER_EXTENSION_HANDLERS.get(descriptor)
+  if handler is not None:
+    return handler(member_name)
+  return descriptor
 
 
 def _source_to_lines(text: str, record_length: int) -> list[str]:
@@ -274,7 +311,7 @@ def run_sync(config_path: Path, username: str, password: str) -> None:
   try:
     for source_file, record_length, default_ext in cfg.source_files:
       (out_dir / source_file).mkdir(parents=True, exist_ok=True)
-      ext = default_ext if default_ext else extension_for_source_file(source_file)
+      descriptor = default_ext if default_ext else extension_for_source_file(source_file)
 
       try:
         members = list_members(
@@ -289,6 +326,7 @@ def run_sync(config_path: Path, username: str, password: str) -> None:
         if not member or len(member) > 10:
           continue
 
+        ext = extension_for_member(descriptor, member)
         local_path = out_dir / source_file / f'{member}{ext}'
         try:
           download_member(
