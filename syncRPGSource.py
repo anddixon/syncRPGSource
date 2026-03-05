@@ -85,7 +85,7 @@ def _extension_for_dds_member(member_name: str) -> str:
       return '.sqlview'
     if last_two[0] == 'L' and last_two[1].isalnum():
       return '.lf'
-  return '.dds'
+  return '.pf'
 
 
 MEMBER_EXTENSION_HANDLERS['.dds'] = _extension_for_dds_member
