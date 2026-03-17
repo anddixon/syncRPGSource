@@ -159,6 +159,7 @@ Desktop.ini
 !sync.ini
 
 *.clle
+*.cmd
 *.ddl
 *.dds
 *.pf
