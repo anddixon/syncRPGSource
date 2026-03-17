@@ -72,19 +72,27 @@ def _extension_for_dds_member(member_name: str) -> str:
   """Return extension for a DDS member based on last two characters (case-insensitive)."""
   if not member_name:
     return '.dds'
+
   name = member_name.upper()
+
   if len(name) >= 2:
     last_two = name[-2:]
+
     if last_two == '_T':
       return '.sqltbl'
+
     if last_two == '_X':
       return '.sqlidx'
+
     if last_two == 'FM':
       return '.dspf'
+
     if last_two[0] == 'V' and last_two[1].isalnum():
       return '.sqlview'
+
     if last_two[0] == 'L' and last_two[1].isalnum():
       return '.lf'
+
   return '.pf'
 
 
