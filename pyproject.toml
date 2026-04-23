@@ -1,7 +1,7 @@
 [project]
 name = "syncrpgsource"
 version = "0.1.0"
-description = "Sync RPG source from system to allow injestion into local PC tooling."
+description = "Sync RPG source from system to allow ingestion into local PC tooling."
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = []

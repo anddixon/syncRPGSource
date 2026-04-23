@@ -201,7 +201,7 @@ def list_members(
   iasp_prefix: str,
   list_encoding: str = 'latin-1'
   ) -> list[str]:
-  """List member names in library/sourcefile. Returns list of member names (no .MBR).
+  """List member names in library/source file. Returns list of member names (no .MBR).
   Listing is decoded with list_encoding (FTP sends dir listings in ASCII, not EBCDIC).
   """
 
