@@ -185,7 +185,7 @@ def load_config(config_path: Path):
 def build_qsys_path(library: str, source_file: str, member: str | None, iasp_prefix: str) -> str:
   """Build IFS path: /QSYS.LIB/lib.LIB/file.FILE[/member.MBR]. Optional iasp_prefix at front."""
 
-  lead = f'/{iasp_prefix}' if iasp_prefix else ''
+  lead: str = f'/{iasp_prefix}' if iasp_prefix else ''
   base = f'{lead}/QSYS.LIB/{library.upper()}.LIB/{source_file.upper()}.FILE'
 
   if member:
@@ -205,7 +205,7 @@ def list_members(
   Listing is decoded with list_encoding (FTP sends dir listings in ASCII, not EBCDIC).
   """
 
-  dir_path = build_qsys_path(library, source_file, None, iasp_prefix)
+  dir_path: str = build_qsys_path(library, source_file, None, iasp_prefix)
   raw: list[bytes] = []
 
   def collect(b: bytes) -> None:
@@ -224,8 +224,8 @@ def list_members(
       raise
 
   # Directory listings are sent in ASCII by FTP; do not use EBCDIC (cp037) here
-  data = b''.join(raw).decode(list_encoding, errors='replace')
-  lines = [ln.strip() for ln in data.splitlines()]
+  data: str = b''.join(raw).decode(list_encoding, errors='replace')
+  lines: list[str] = [ln.strip() for ln in data.splitlines()]
   names: list[str] = []
 
   for line in lines:
@@ -233,7 +233,7 @@ def list_members(
       continue
 
     # LIST format: parse last token ending with .MBR
-    parts = line.split()
+    parts: list[str] = line.split()
     for part in reversed(parts):
       if part.upper().endswith('.MBR'):
         names.append(part[:-4].rstrip())
@@ -244,22 +244,22 @@ def list_members(
       names.append(line)
 
   result: list[str] = []
-  for n in names:
-    n = (n or '').strip()
+  for name in names:
+    name: str = (name or '').strip()
 
-    if not n:
+    if not name:
       continue
 
     # NLST may return full path (e.g. /QSYS.LIB/LIB.LIB/F.FILE/MEMBER.MBR)
-    if '/' in n:
-      n = n.split('/')[-1]
+    if '/' in name:
+      name: str = name.split('/')[-1]
 
-    if n.upper().endswith('.MBR'):
-      n = n[:-4].rstrip()
+    if name.upper().endswith('.MBR'):
+      name: str = name[:-4].rstrip()
 
     # Only accept valid IBM i member names (1–10 chars, safe for RETR and filenames)
-    if n and _VALID_MEMBER_RE.match(n):
-      result.append(n)
+    if name and _VALID_MEMBER_RE.match(name):
+      result.append(name)
 
   return result
 
@@ -276,7 +276,7 @@ def download_member(
 ) -> None:
   """Download one member; decode (e.g. EBCDIC) and write UTF-8, splitting by record_length."""
 
-  remote = build_qsys_path(library, source_file, member, iasp_prefix)
+  remote: str = build_qsys_path(library, source_file, member, iasp_prefix)
   local_path.parent.mkdir(parents=True, exist_ok=True)
   chunks: list[bytes] = []
 
@@ -284,9 +284,9 @@ def download_member(
     chunks.append(b)
 
   ftp.retrbinary(f'RETR {remote}', collect)
-  data = b''.join(chunks)
-  text = data.decode(encoding, errors='replace')
-  lines = _source_to_lines(text, record_length)
+  data: bytes = b''.join(chunks)
+  text: str = data.decode(encoding, errors='replace')
+  lines: list[str] = _source_to_lines(text, record_length)
 
   with open(local_path, 'w', encoding='utf-8', newline='\n') as f:
     f.write('\n'.join(lines))
@@ -302,7 +302,7 @@ def run_sync(config_path: Path, username: str, password: str) -> None:
   out_dir = Path(cfg.output_directory)
 
   if not out_dir.is_absolute():
-    out_dir = Path.cwd() / out_dir
+    out_dir: Path = Path.cwd() / out_dir
 
   out_dir.mkdir(parents=True, exist_ok=True)
   ftp = FTP()
@@ -334,7 +334,7 @@ def run_sync(config_path: Path, username: str, password: str) -> None:
         if not member or len(member) > 10:
           continue
 
-        ext = extension_for_member(descriptor, member)
+        ext: str = extension_for_member(descriptor, member)
         local_path = out_dir / source_file / f'{member}{ext}'
         try:
           download_member(
@@ -375,12 +375,12 @@ def main() -> None:
   )
 
   args = ap.parse_args()
-  username = input('FTP user: ').strip()
+  username: str = input('FTP user: ').strip()
 
   if not username:
     raise SystemExit('Username required.')
 
-  password = getpass.getpass('FTP password: ')
+  password: str = getpass.getpass('FTP password: ')
   run_sync(args.config, username, password)
 
 
