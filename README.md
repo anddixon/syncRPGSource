@@ -64,19 +64,19 @@ Configuration is read from an INI file specified with `--config` / `-c`. Use `sy
 
 Lists each source file to sync. One line per source file.
 
-**Format:** `source_file_name = record_length [, extension]`
+**Format:** `source_file_name = full_record_length [, extension]`
 
 - **source_file_name** — Name of the source physical file on the iSeries (e.g. `QRPGLESRC`, `QDDSSRC`).
-- **record_length** — Fixed record length of the source file (e.g. `80`, `132`). You can verify this on the system by displaying a source member and checking the length of the SRCDTA field.
+- **full_record_length** — Full fixed record length of the source file (e.g. `112`, `132`). The script subtracts 12 for the IBM i source sequence/date fields before splitting source data.
 - **extension** — Optional. File extension for saved members (e.g. `.rpgle`, `.dds`, `.clle`). If omitted, the script infers an extension from the source file name (e.g. QRPGLESRC → `.rpgle`). Valid examples: `.rpgle`, `.sqlrpgle`, `.clle`, `.dds`, `.ddl`, `.txt`.
 
 **Examples:**
 
 ```ini
 QDDSSRC = 80, .dds
-QCLLESRC = 100, .clle
+QCLLESRC = 112, .clle
 QRPGLESRC = 132, .rpgle
-MYSRC = 80
+MYSRC = 112
 ```
 
 ### `[destination]`
@@ -91,7 +91,7 @@ MYSRC = 80
 
 - Set `[connection]` **host** (and **port** if not 21).
 - Set `[source]` **library**; set **iasp_prefix** only if using an IASP.
-- Add at least one line in **`[source_files]`** with source file name, record length, and optional extension.
+- Add at least one line in **`[source_files]`** with source file name, full record length, and optional extension.
 - Set **`[destination]`** **output_directory** to the folder where you want the synced files.
 
 Then run: `python syncRPGSource.py --config your.ini` and enter your FTP user and password when prompted.

@@ -8,7 +8,7 @@ Notes:
 
  Configuration: INI file (--config path). Prompts for username and password.
 
- [source_files] lists each source file to pull and its record length (one per line).
+ [source_files] lists each source file to pull and its full record length (one per line).
  Script creates output_directory and one subdir per source file. Uses IFS path format (NAMEFMT 1).
  Run from WSL recommended if Windows FTP authentication is problematic.
 """
@@ -20,8 +20,9 @@ import sys
 import getpass
 import argparse
 import configparser
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, override
 
 # Optional: use ftplib (stdlib)
 try:
@@ -99,6 +100,23 @@ def _extension_for_dds_member(member_name: str) -> str:
 MEMBER_EXTENSION_HANDLERS['.dds'] = _extension_for_dds_member
 
 
+@dataclass
+class Config:
+  host: str
+  port: int
+  library: str
+  iasp_prefix: str
+  encoding: str
+  output_directory: str
+  source_files: list[tuple[str, int, str | None]]
+
+
+class CaseConfigParser(configparser.ConfigParser):
+  @override
+  def optionxform(self, optionstr: str) -> str:
+    return optionstr
+
+
 def extension_for_member(descriptor: str, member_name: str) -> str:
   """Return file extension for a member. If descriptor has member-name rules, use them; else use descriptor."""
   handler = MEMBER_EXTENSION_HANDLERS.get(descriptor)
@@ -116,19 +134,18 @@ def _source_to_lines(text: str, record_length: int) -> list[str]:
     return [ln for ln in text.split('\n')]
 
   if record_length <= 0:
-    record_length = 80
+    record_length = 100
 
   return [text[i : i + record_length] for i in range(0, len(text), record_length)]
 
 
-def load_config(config_path: Path):
-  """Load and validate config; return config with .host, .library, .output_directory, .source_files [(name, record_length)], etc."""
+def load_config(config_path: Path) -> Config:
+  """Load and validate config."""
 
   if not config_path.is_file():
     raise FileNotFoundError(f'Config file not found: {config_path}')
 
-  parser = configparser.ConfigParser()
-  parser.optionxform = str  # preserve case for source file names in [source_files]
+  parser = CaseConfigParser()
   parser.read(config_path, encoding='utf-8')
 
   connection = parser['connection'] if parser.has_section('connection') else {}
@@ -136,38 +153,36 @@ def load_config(config_path: Path):
   destination = parser['destination'] if parser.has_section('destination') else {}
   source_files_section = parser['source_files'] if parser.has_section('source_files') else {}
 
-  class Config:
-    pass
+  cfg = Config(
+    host=(connection.get('host') or '').strip(),
+    port=int((connection.get('port') or '21').strip()),
+    library=(source.get('library') or '').strip(),
+    iasp_prefix=(source.get('iasp_prefix') or '').strip(),
+    encoding=(source.get('encoding') or 'cp037').strip().lower(),
+    output_directory=(destination.get('output_directory') or '').strip(),
+    source_files=[],
+  )
 
-  cfg = Config()
-  cfg.host = (connection.get('host') or '').strip()
-  cfg.port = int((connection.get('port') or '21').strip())
-  cfg.library = (source.get('library') or '').strip()
-  cfg.iasp_prefix = (source.get('iasp_prefix') or '').strip()
-  cfg.encoding = (source.get('encoding') or 'cp037').strip().lower()
-  cfg.output_directory = (destination.get('output_directory') or '').strip()
-
-  # [source_files]: key = source file name, value = "record_length" or "record_length, extension" (e.g. "132, .rpgle")
-  cfg.source_files = []
+  # [source_files]: key = source file name, value = "full_record_length" or "full_record_length, extension" (e.g. "112, .rpgle")
   for name, value in source_files_section.items():
     name = (name or '').strip()
 
     if not name or name.startswith(';'):
       continue
 
-    parts = [p.strip() for p in (value or '80').split(',', 1)]
+    parts = [p.strip() for p in (value or '112').split(',', 1)]
 
     try:
-      rlen = int(parts[0] or '80')
+      data_length = int(parts[0] or '112') - 12
 
     except ValueError:
-      rlen = 80
+      data_length = 100
 
     ext = (parts[1].strip()) if len(parts) > 1 and parts[1] else None
     if ext and not ext.startswith('.'):
       ext = '.' + ext
 
-    cfg.source_files.append((name, rlen, ext))
+    cfg.source_files.append((name, data_length, ext))
 
   if not cfg.host or not cfg.library or not cfg.output_directory:
     raise ValueError(
@@ -272,7 +287,7 @@ def download_member(
   iasp_prefix: str,
   local_path: Path,
   encoding: str = 'cp037',
-  record_length: int = 80,
+  record_length: int = 100,
 ) -> None:
   """Download one member; decode (e.g. EBCDIC) and write UTF-8, splitting by record_length."""
 
