@@ -10,6 +10,7 @@ Notes:
 
  [source_files] lists each source file to pull and its full record length (one per line).
  Script creates output_directory and one subdir per source file. Uses IFS path format (NAMEFMT 1).
+ Optional [connection] ssh_key_path enables SOURCE_TYPE lookup over SSH (stock Qshell db2).
  Run from WSL recommended if Windows FTP authentication is problematic.
 """
 
@@ -20,6 +21,9 @@ import sys
 import getpass
 import argparse
 import configparser
+import shlex
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, override
@@ -52,6 +56,10 @@ SOURCE_FILE_EXTENSION_MAP = [
 DEFAULT_EXTENSION = '.rpgle'
 # IBM i member names: 1–10 chars, alphanumeric and common safe chars
 _VALID_MEMBER_RE = re.compile(r'^[A-Za-z0-9_@#$\-\.]{1,10}$')
+# IBM i object names used in SQL literals (library / file / ASP group)
+_VALID_IBM_NAME_RE = re.compile(r'^[A-Za-z0-9$#@_]{1,10}$')
+# Stock IBM i: Qshell db2 lives under /usr/bin (not a PASE binary at /QOpenSys/...).
+_SSH_QSH_PATH = '/QOpenSys/usr/bin/qsh'
 
 
 def extension_for_source_file(source_file_name: str) -> str:
@@ -71,6 +79,7 @@ MEMBER_EXTENSION_HANDLERS: dict[str, Callable[[str], str]] = {}
 
 def _extension_for_dds_member(member_name: str) -> str:
   """Return extension for a DDS member based on last two characters (case-insensitive)."""
+
   if not member_name:
     return '.dds'
 
@@ -104,6 +113,8 @@ MEMBER_EXTENSION_HANDLERS['.dds'] = _extension_for_dds_member
 class Config:
   host: str
   port: int
+  ssh_key_path: str
+  ssh_port: int
   library: str
   iasp_prefix: str
   encoding: str
@@ -119,10 +130,219 @@ class CaseConfigParser(configparser.ConfigParser):
 
 def extension_for_member(descriptor: str, member_name: str) -> str:
   """Return file extension for a member. If descriptor has member-name rules, use them; else use descriptor."""
+
   handler = MEMBER_EXTENSION_HANDLERS.get(descriptor)
   if handler is not None:
     return handler(member_name)
+
   return descriptor
+
+
+def extension_from_source_type(source_type: str) -> str | None:
+  """Map IBM i SOURCE_TYPE to a local extension, or None when blank/*NONE."""
+
+  text = (source_type or '').strip()
+  if not text or text.upper() == '*NONE':
+    return None
+
+  return '.' + text.lower()
+
+
+def resolve_ssh_key_path(ssh_key_path: str) -> tuple[Path | None, str | None]:
+  """Return (key_path, warning). Missing/blank path disables SSH; bad path soft-skips with warning."""
+
+  raw = (ssh_key_path or '').strip()
+  if not raw:
+    return None, None
+
+  # configparser keeps quotes literal; strip accidental quoting from INI values
+  if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in {'"', "'"}:
+    raw = raw[1:-1].strip()
+
+  if not raw:
+    return None, None
+
+  key_path = Path(raw).expanduser()
+  try:
+    key_path = key_path.resolve(strict=False)
+
+  except OSError:
+    pass
+
+  if not key_path.is_file():
+    return None, (
+      f'SSH key path not readable ({raw} -> {key_path}); '
+      'falling back to extension heuristics.'
+    )
+
+  return key_path, None
+
+
+def _parse_member_type_lines(stdout: str) -> tuple[dict[str, str], int | None]:
+  """Parse db2 lines shaped like MEMBER|TYPE|AVGROWSIZE.
+
+  Returns (member->SOURCE_TYPE map, data record length) where data length is
+  AVGROWSIZE - 12 when a valid full row size is present.
+  """
+
+  result: dict[str, str] = {}
+  full_row_size: int | None = None
+  skip_names = {
+    'SYSTEM_TABLE_MEMBER',
+    'MEMBER',
+    'NAME',
+  }
+
+  for line in (stdout or '').splitlines():
+    line = line.strip()
+
+    if not line or '|' not in line:
+      continue
+
+    if set(line) <= {'-', '+', '|', ' '}:
+      continue
+
+    upper = line.upper()
+    if 'RECORD(S) SELECTED' in upper or 'ROWS SELECTED' in upper:
+      continue
+
+    parts = [part.strip() for part in line.split('|')]
+    if len(parts) < 2:
+      continue
+
+    member = parts[0]
+    src_type = parts[1].split()[0] if parts[1] else ''
+
+    if not member or member.upper() in skip_names:
+      continue
+
+    if not _VALID_MEMBER_RE.match(member):
+      continue
+
+    if src_type and src_type.upper() != '*NONE' and re.match(r'^[A-Za-z0-9_]+$', src_type):
+      result[member.upper()] = src_type.upper()
+
+    if full_row_size is None and len(parts) >= 3:
+      size_token = parts[2].split()[0] if parts[2] else ''
+
+      if size_token.isdigit():
+        size = int(size_token)
+
+        if size > 12:
+          full_row_size = size
+
+  data_length = (full_row_size - 12) if full_row_size is not None else None
+
+  return result, data_length
+
+
+def fetch_member_types(
+  cfg: Config,
+  username: str,
+  source_file: str,
+  ssh_key: Path,
+) -> tuple[dict[str, str], int | None]:
+  """Query SOURCE_TYPE and AVGROWSIZE via SSH + stock Qshell db2.
+
+  Returns (type_map, data_record_length). On failure returns ({}, None) after warning.
+  """
+
+  library = (cfg.library or '').strip().upper()
+  source_file = (source_file or '').strip().upper()
+  iasp = (cfg.iasp_prefix or '').strip().upper()
+
+  if not _VALID_IBM_NAME_RE.match(library) or not _VALID_IBM_NAME_RE.match(source_file):
+    print(
+      f'  Skip SSH types for {source_file}: invalid library/file name for SQL.',
+      file=sys.stderr,
+    )
+
+    return {}, None
+
+  if iasp and not _VALID_IBM_NAME_RE.match(iasp):
+    print(
+      f'  Skip SSH types for {source_file}: invalid iasp_prefix for SQL.',
+      file=sys.stderr,
+    )
+
+    return {}, None
+
+  ssh_bin = shutil.which('ssh')
+  if not ssh_bin:
+    print(
+      '  SSH client not found on PATH; falling back to extension heuristics.',
+      file=sys.stderr,
+    )
+
+    return {}, None
+
+  # Use a quoted '|' separator. (CHAR(124) on Db2 for i stringifies the integer.)
+  select_sql = (
+    "SELECT RTRIM(SYSTEM_TABLE_MEMBER) CONCAT '|' "
+    "CONCAT RTRIM(CAST(SOURCE_TYPE AS VARCHAR(10))) CONCAT '|' "
+    'CONCAT TRIM(CHAR(AVGROWSIZE)) '
+    'FROM QSYS2.SYSPARTITIONSTAT '
+    f"WHERE SYSTEM_TABLE_SCHEMA = '{library}' "
+    f"AND SYSTEM_TABLE_NAME = '{source_file}' "
+    'AND SOURCE_TYPE IS NOT NULL '
+    'AND LENGTH(RTRIM(SYSTEM_TABLE_MEMBER)) > 0'
+  )
+
+  if iasp:
+    remote_sql = f'SET CURRENT ASP GROUP {iasp}; {select_sql};'
+
+  else:
+    remote_sql = f'{select_sql};'
+
+  # Invoke Qshell db2 via qsh -c (portable). POSIX-quote for the remote shell.
+  db2_cmd = f'db2 -t "{remote_sql}"'
+  remote_cmd = f'{_SSH_QSH_PATH} -c {shlex.quote(db2_cmd)}'
+  argv = [
+    ssh_bin,
+    '-p',
+    str(cfg.ssh_port),
+    '-i',
+    str(ssh_key),
+    '-o',
+    'BatchMode=yes',
+    '-o',
+    'IdentitiesOnly=yes',
+    f'{username}@{cfg.host}',
+    remote_cmd,
+  ]
+
+  try:
+    completed = subprocess.run(
+      argv,
+      check=False,
+      capture_output=True,
+      text=True,
+      encoding='utf-8',
+      errors='replace',
+      timeout=120,
+    )
+
+  except (OSError, subprocess.TimeoutExpired) as exc:
+    print(
+      f'  SSH type query failed for {source_file}: {exc}; '
+      'falling back to extension heuristics.',
+      file=sys.stderr,
+    )
+
+    return {}, None
+
+  if completed.returncode != 0:
+    err = (completed.stderr or completed.stdout or '').strip()
+    detail = err.splitlines()[0] if err else f'exit {completed.returncode}'
+    print(
+      f'  SSH type query failed for {source_file}: {detail}; '
+      'falling back to extension heuristics.',
+      file=sys.stderr,
+    )
+
+    return {}, None
+
+  return _parse_member_type_lines(completed.stdout or '')
 
 
 def _source_to_lines(text: str, record_length: int) -> list[str]:
@@ -153,9 +373,19 @@ def load_config(config_path: Path) -> Config:
   destination = parser['destination'] if parser.has_section('destination') else {}
   source_files_section = parser['source_files'] if parser.has_section('source_files') else {}
 
+  ssh_port_raw = (connection.get('ssh_port') or '22').strip() or '22'
+
+  try:
+    ssh_port = int(ssh_port_raw)
+
+  except ValueError:
+    ssh_port = 22
+
   cfg = Config(
     host=(connection.get('host') or '').strip(),
     port=int((connection.get('port') or '21').strip()),
+    ssh_key_path=(connection.get('ssh_key_path') or '').strip(),
+    ssh_port=ssh_port,
     library=(source.get('library') or '').strip(),
     iasp_prefix=(source.get('iasp_prefix') or '').strip(),
     encoding=(source.get('encoding') or 'cp037').strip().lower(),
@@ -320,6 +550,19 @@ def run_sync(config_path: Path, username: str, password: str) -> None:
     out_dir: Path = Path.cwd() / out_dir
 
   out_dir.mkdir(parents=True, exist_ok=True)
+
+  ssh_key, ssh_key_warning = resolve_ssh_key_path(cfg.ssh_key_path)
+  if ssh_key_warning:
+    print(f'  {ssh_key_warning}', file=sys.stderr)
+
+  if ssh_key is not None and not shutil.which('ssh'):
+    print(
+      '  SSH client not found on PATH; falling back to extension heuristics.',
+      file=sys.stderr,
+    )
+
+    ssh_key = None
+
   ftp = FTP()
 
   try:
@@ -336,6 +579,17 @@ def run_sync(config_path: Path, username: str, password: str) -> None:
       (out_dir / source_file).mkdir(parents=True, exist_ok=True)
       descriptor = default_ext if default_ext else extension_for_source_file(source_file)
 
+      type_map: dict[str, str] = {}
+      ssh_data_length: int | None = None
+
+      if ssh_key is not None:
+        type_map, ssh_data_length = fetch_member_types(
+          cfg, username, source_file, ssh_key
+        )
+
+      # Prefer host AVGROWSIZE-12 when SSH metadata is available; else INI length.
+      member_record_length = ssh_data_length if ssh_data_length is not None else record_length
+
       try:
         members = list_members(
           ftp, cfg.library, source_file, cfg.iasp_prefix, list_encoding='latin-1'
@@ -349,8 +603,10 @@ def run_sync(config_path: Path, username: str, password: str) -> None:
         if not member or len(member) > 10:
           continue
 
-        ext: str = extension_for_member(descriptor, member)
+        typed_ext = extension_from_source_type(type_map.get(member.upper(), ''))
+        ext: str = typed_ext if typed_ext else extension_for_member(descriptor, member)
         local_path = out_dir / source_file / f'{member}{ext}'
+
         try:
           download_member(
             ftp,
@@ -360,7 +616,7 @@ def run_sync(config_path: Path, username: str, password: str) -> None:
             cfg.iasp_prefix,
             local_path,
             cfg.encoding,
-            record_length,
+            member_record_length,
           )
 
           print(f'  {source_file}/{member}{ext}')

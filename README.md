@@ -4,9 +4,10 @@ Sync iSeries/IBM i source file members to a local directory via FTP. The script 
 
 ## Prerequisites
 
-- **Python 3** (uses `ftplib` from the standard library)
+- **Python 3** (uses the standard library only: `ftplib`, `subprocess`, etc.)
 - FTP access to your iSeries/IBM i system
 - Valid user credentials for the host
+- Optional: OpenSSH `ssh` client on PATH and an SSH private key, if you want member extensions from IBM i `SOURCE_TYPE` (stock Qshell `db2` on the host)
 
 ## Running the Script
 
@@ -47,10 +48,12 @@ Configuration is read from an INI file specified with `--config` / `-c`. Use `sy
 
 ### `[connection]`
 
-| Parameter | Required | Description |
-|-----------|----------|-------------|
-| `host`    | Yes      | iSeries/IBM i hostname or IP address (e.g. `your.iseries.host.example.com` or `192.168.1.10`). |
-| `port`    | No       | FTP port. Default: `21`. |
+| Parameter       | Required | Description |
+|-----------------|----------|-------------|
+| `host`          | Yes      | iSeries/IBM i hostname or IP address (e.g. `your.iseries.host.example.com` or `192.168.1.10`). |
+| `port`          | No       | FTP port. Default: `21`. |
+| `ssh_key_path`  | No       | Path to an SSH private key for the **same** username you enter at the prompt. If present and non-empty, the script queries each source file’s members over SSH (stock Qshell `db2` / `QSYS2.SYSPARTITIONSTAT`) for `SOURCE_TYPE` (local extensions) and `AVGROWSIZE` (line wrap length = size − 12). Omit or leave blank to skip SSH and use INI/heuristics only. Do not quote the path. Key auth only; a missing/unreadable key soft-falls back with a warning. |
+| `ssh_port`      | No       | SSH port. Default: `22`. |
 
 ### `[source]`
 
@@ -68,7 +71,7 @@ Lists each source file to sync. One line per source file.
 
 - **source_file_name** — Name of the source physical file on the iSeries (e.g. `QRPGLESRC`, `QDDSSRC`).
 - **full_record_length** — Full fixed record length of the source file (e.g. `112`, `132`). The script subtracts 12 for the IBM i source sequence/date fields before splitting source data.
-- **extension** — Optional. File extension for saved members (e.g. `.rpgle`, `.dds`, `.clle`). If omitted, the script infers an extension from the source file name (e.g. QRPGLESRC → `.rpgle`). Valid examples: `.rpgle`, `.sqlrpgle`, `.clle`, `.dds`, `.ddl`, `.txt`.
+- **extension** — Optional. Default/heuristic extension for saved members (e.g. `.rpgle`, `.dds`, `.clle`). If omitted, the script infers an extension from the source file name (e.g. QRPGLESRC → `.rpgle`). When SSH type lookup is enabled and a member has a non-blank `SOURCE_TYPE`, that type wins (e.g. `SQLRPGLE` → `.sqlrpgle`). Valid heuristic examples: `.rpgle`, `.sqlrpgle`, `.clle`, `.dds`, `.ddl`, `.txt`.
 
 **Examples:**
 
@@ -90,6 +93,7 @@ MYSRC = 112
 ## Summary Checklist
 
 - Set `[connection]` **host** (and **port** if not 21).
+- Optionally set **ssh_key_path** (and **ssh_port** if not 22) for `SOURCE_TYPE`-based extensions.
 - Set `[source]` **library**; set **iasp_prefix** only if using an IASP.
 - Add at least one line in **`[source_files]`** with source file name, full record length, and optional extension.
 - Set **`[destination]`** **output_directory** to the folder where you want the synced files.
